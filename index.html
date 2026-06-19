@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#4CAF50">
+    
+    <!-- PWA - Instala como app -->
+    <link rel="manifest" href="manifest.json">
+    
+    <title>Minha Trilha</title>
+    
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <!-- Leaflet JS -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            height: 100dvh; /* Para mobile */
+        }
+        
+        #map {
+            flex: 1;
+            width: 100%;
+        }
+        
+        #controls {
+            background: #333;
+            padding: 10px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            justify-content: center;
+        }
+        
+        button {
+            padding: 12px 16px;
+            font-size: 14px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: bold;
+            color: white;
+            min-width: 70px;
+        }
+        
+        .btn-start { background: #4CAF50; }
+        .btn-stop  { background: #f44336; }
+        .btn-point { background: #2196F3; }
+        .btn-export { background: #FF9800; }
+        
+        button:active {
+            transform: scale(0.95);
+            opacity: 0.8;
+        }
+        
+        #status {
+            background: #222;
+            color: #0f0;
+            padding: 5px 10px;
+            font-size: 11px;
+            text-align: center;
+            font-family: monospace;
+        }
+        
+        #installBanner {
+            display: none;
+            background: #FFD700;
+            color: #000;
+            text-align: center;
+            padding: 12px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    
+    <!-- Banner para instalar -->
+    <div id="installBanner" onclick="installApp()">
+        📲 Clique aqui para instalar o app
+    </div>
+    
+    <!-- Status -->
+    <div id="status">● Aguardando...</div>
+    
+    <!-- Mapa -->
+    <div id="map"></div>
+    
+    <!-- Controles -->
+    <div id="controls">
+        <button class="btn-start" onclick="startTrack()">▶ Iniciar</button>
+        <button class="btn-stop" onclick="stopTrack()">⏹ Parar</button>
+        <button class="btn-point" onclick="markPoint()">📌 Ponto</button>
+        <button class="btn-export" onclick="exportGPX()">💾 GPX</button>
+    </div>
+    
+    <script>
+        // ============ REGISTRAR SERVICE WORKER ============
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register('sw.js')
+                .then(() => console.log('Service Worker registrado!'))
+                .catch(err => console.log('Erro SW:', err));
+        }
+        // =================================================
+        
+        // ============ INSTALAR COMO APP ============
+        var deferredPrompt;
+        
+        window.addEventListener('beforeinstallprompt', function(e) {
+            e.preventDefault();
+            deferredPrompt = e;
+            document.getElementById('installBanner').style.display = 'block';
+        });
+        
+        function installApp() {
+            if (deferredPrompt) {
+                deferredPrompt.prompt();
+                deferredPrompt.userChoice.then(function(result) {
+                    if (result.outcome === 'accepted') {
+                        document.getElementById('installBanner').style.display = 'none';
+                    }
+                    deferredPrompt = null;
+                });
+            }
+        }
+        
+        window.addEventListener('appinstalled', function() {
+            document.getElementById('installBanner').style.display = 'none';
+            updateStatus('App instalado! ✓');
+        });
+        // ===========================================
+        
+        // ============ MAPA ============
+        var map = L.map('map').setView([-15.7934, -47.8823], 4); // Brasil
+        
+        // Tentar carregar tiles offline, se não conseguir usa online
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© OpenStreetMap',
+            maxZoom: 19
+        }).addTo(map);
+        
+        // Para seu mapa do QGIS (descomente quando tiver os tiles):
+        // L.tileLayer('./tiles/{z}/{x}/{y}.png', {
+        //     maxZoom: 18,
+        //     tms: false
+        // }).addTo(map);
+        // =============================
+        
+        // ============ TRILHA ============
+        var track = [];
+        var watchID = null;
+        var trackLine = null;
+        var waypoints = [];
+        
+        function updateStatus(msg) {
+            document.getElementById('status').innerHTML = '● ' + msg;
+        }
+        
+        function startTrack() {
+            track = [];
+            
+            if (trackLine) {
+                map.removeLayer(trackLine);
+            }
+            
+            if (!navigator.geolocation) {
+                alert('GPS não disponível neste dispositivo!');
+                return;
+            }
+            
+            updateStatus('Gravando trilha...');
+            
+            watchID = navigator.geolocation.watchPosition(
+                function(position) {
+                    var lat = position.coords.latitude;
+                    var lng = position.coords.longitude;
+                    var acc = position.coords.accuracy;
+                    
+                    track.push([lat, lng]);
+                    
+                    // Centralizar mapa
+                    map.setView([lat, lng], 16);
+                    
+                    // Ponto no mapa
+                    L.circleMarker([lat, lng], {
+                        radius: 5,
+                        color: '#ff0000',
+                        fillColor: '#ff4444',
+                        fillOpacity: 0.6,
+                        weight: 2
+                    }).addTo(map);
+                    
+                    // Linha da trilha
+                    if (trackLine) {
+                        map.removeLayer(trackLine);
+                    }
+                    trackLine = L.polyline(track, {
+                        color: '#ff0000',
+                        weight: 4,
+                        opacity: 0.8
+                    }).addTo(map);
+                    
+                    updateStatus('Pontos: ' + track.length + ' | Precisão: ±' + Math.round(acc) + 'm');
+                },
+                function(error) {
+                    updateStatus('Erro GPS: ' + error.message);
+                    alert('Erro no GPS: ' + error.message);
+                },
+                {
+                    enableHighAccuracy: true,
+                    timeout: 10000,
+                    maximumAge: 0
+                }
+            );
+        }
+        
+        function stopTrack() {
+            if (watchID !== null) {
+                navigator.geolocation.clearWatch(watchID);
+                watchID = null;
+                updateStatus('Trilha parada. ' + track.length + ' pontos gravados.');
+            }
+        }
+        
+        function markPoint() {
+            var name = prompt('Nome do ponto:');
+            if (!name) return;
+            
+            if (!navigator.geolocation) {
+                alert('GPS não disponível!');
+                return;
+            }
+            
+            navigator.geolocation.getCurrentPosition(
+                function(position) {
+                    var lat = position.coords.latitude;
+                    var lng = position.coords.longitude;
+                    
+                    waypoints.push({
+                        name: name,
+                        lat: lat,
+                        lng: lng,
+                        time: new Date().toISOString()
+                    });
+                    
+                    // Marcador azul com popup
+                    L.marker([lat, lng], {
+                        draggable: false
+                    })
+                    .bindPopup(
+                        '<b>' + name + '</b><br>' +
+                        lat.toFixed(6) + ', ' + lng.toFixed(6) +
+                        '<br><small>' + new Date().toLocaleString() + '</small>'
+                    )
+                    .addTo(map);
+                    
+                    updateStatus('Ponto "' + name + '" salvo! (' + waypoints.length + ' total)');
+                },
+                function(error) {
+                    alert('Erro ao marcar ponto: ' + error.message);
+                },
+                { enableHighAccuracy: true }
+            );
+        }
+        
+        function exportGPX() {
+            if (track.length === 0) {
+                alert('Nenhuma trilha gravada!');
+                return;
+            }
+            
+            var gpx = '<?xml version="1.0" encoding="UTF-8"?>\n';
+            gpx += '<gpx version="1.1" creator="MinhaTrilha" xmlns="http://www.topografix.com/GPX/1/1">\n';
+            
+            // Trilha
+            gpx += '  <trk>\n';
+            gpx += '    <name>Trilha ' + new Date().toLocaleDateString() + '</name>\n';
+            gpx += '    <trkseg>\n';
+            
+            for (var i = 0; i < track.length; i++) {
+                gpx += '      <trkpt lat="' + track[i][0] + '" lon="' + track[i][1] + '"></trkpt>\n';
+            }
+            
+            gpx += '    </trkseg>\n';
+            gpx += '  </trk>\n';
+            
+            // Waypoints
+            for (var j = 0; j < waypoints.length; j++) {
+                gpx += '  <wpt lat="' + waypoints[j].lat + '" lon="' + waypoints[j].lng + '">\n';
+                gpx += '    <name>' + waypoints[j].name + '</name>\n';
+                gpx += '    <time>' + waypoints[j].time + '</time>\n';
+                gpx += '  </wpt>\n';
+            }
+            
+            gpx += '</gpx>';
+            
+            // Download
+            var blob = new Blob([gpx], {type: 'application/gpx+xml'});
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = 'trilha_' + new Date().toISOString().slice(0,10) + '.gpx';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            
+            updateStatus('GPX exportado! ✓ (' + track.length + ' pontos, ' + waypoints.length + ' waypoints)');
+        }
+        // ==============================
+    </script>
+</body>
+</html>
